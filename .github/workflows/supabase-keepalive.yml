@@ -1,0 +1,49 @@
+name: Supabase keep-alive
+
+# The Supabase project is on the free plan, which pauses a project after about
+# 7 days without traffic. A paused project takes the whole app down, and logins
+# made while it restores fail with HTTP 526. One real database query a day keeps
+# the project active.
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily at 03:17 UTC (08:47 IST)
+  workflow_dispatch: # lets you run it by hand from the Actions tab
+
+permissions:
+  actions: write # needed by the last step to re-enable this workflow
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Both values are public: the same URL and publishable key ship in the
+      # site's JavaScript bundle and in .env. Update them here if the key rotates.
+      SUPABASE_URL: https://msffgbuwnlemuoantcet.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: sb_publishable_ruFfp5Fvk-IPoL_DGRej_A_TYlCZZ9V
+    steps:
+      - name: Query the database
+        run: |
+          for attempt in 1 2 3; do
+            status=$(curl -sS -o response.json -w '%{http_code}' --max-time 30 \
+              "$SUPABASE_URL/rest/v1/exercises?select=id&limit=1" \
+              -H "apikey: $SUPABASE_PUBLISHABLE_KEY" || true)
+            if [ "$status" = "200" ] && grep -q '"id"' response.json; then
+              echo "Supabase answered on attempt $attempt: $(cat response.json)"
+              exit 0
+            fi
+            echo "Attempt $attempt failed: HTTP $status $(head -c 300 response.json 2>/dev/null)"
+            [ "$attempt" -lt 3 ] && sleep 30
+          done
+          echo "::error::Supabase did not answer after 3 attempts. If the project is paused, restore it at https://supabase.com/dashboard/project/msffgbuwnlemuoantcet"
+          exit 1
+
+      # GitHub turns off scheduled workflows in public repos after 60 days with
+      # no commits. Re-enabling the workflow through the API resets that timer,
+      # so the ping keeps running even when the code is left alone for months.
+      - name: Keep this schedule from being auto-disabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable"
